@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>照片馬賽克工具</title>
+<meta name="description" content="在瀏覽器裡框選照片中的臉或物品並打上馬賽克，照片不會上傳到任何伺服器。">
+<style>
+  :root{
+    --bg:#f6f6f4; --panel:#fff; --line:#dedbd4; --fg:#1c1b19; --muted:#6b6862;
+    --accent:#c1553a; --accent-fg:#fff; --shadow:0 1px 2px rgba(0,0,0,.06),0 8px 24px rgba(0,0,0,.06);
+  }
+  @media (prefers-color-scheme:dark){
+    :root{ --bg:#191817; --panel:#232120; --line:#3a3735; --fg:#eceae6; --muted:#9d9891;
+           --accent:#e0714f; --accent-fg:#1a1413; --shadow:0 1px 2px rgba(0,0,0,.3),0 8px 24px rgba(0,0,0,.35); }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif;}
+  header{max-width:1100px;margin:0 auto;padding:28px 20px 12px}
+  h1{margin:0 0 4px;font-size:22px;letter-spacing:.01em}
+  .sub{margin:0;color:var(--muted);font-size:14px}
+  main{max-width:1100px;margin:0 auto;padding:12px 20px 60px}
+
+  .drop{border:1.5px dashed var(--line);border-radius:12px;background:var(--panel);
+        padding:44px 20px;text-align:center;transition:border-color .15s,background .15s}
+  .drop.over{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 7%,var(--panel))}
+  .drop.compact{padding:14px 20px;text-align:left}
+  .drop.compact .hint{display:none}
+  .hint{color:var(--muted);font-size:13px;margin:10px 0 0}
+
+  button,select,label.btn{font:inherit;color:inherit}
+  .btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);
+       border-radius:8px;padding:7px 13px;cursor:pointer;box-shadow:var(--shadow);white-space:nowrap}
+  .btn:hover:not(:disabled){border-color:var(--muted)}
+  .btn:disabled{opacity:.4;cursor:default;box-shadow:none}
+  .btn.primary{background:var(--accent);color:var(--accent-fg);border-color:transparent}
+  .btn.on{background:var(--fg);color:var(--bg);border-color:transparent}
+  select{border:1px solid var(--line);background:var(--panel);border-radius:8px;padding:7px 9px}
+
+  .toolbar{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;
+           background:var(--panel);border:1px solid var(--line);border-radius:12px;
+           padding:12px 14px;margin:16px 0;box-shadow:var(--shadow)}
+  .group{display:flex;align-items:center;gap:6px}
+  .group > .lab{color:var(--muted);font-size:13px;margin-right:2px}
+  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg .btn{border:0;border-radius:0;box-shadow:none;padding:7px 12px}
+  .seg .btn+.btn{border-left:1px solid var(--line)}
+  input[type=range]{width:130px;accent-color:var(--accent)}
+  .val{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px;min-width:2.2em}
+  .spacer{flex:1 1 auto}
+
+  .stage{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;
+         overflow:auto;max-height:78vh;box-shadow:var(--shadow)}
+  .wrap{position:relative;display:block;width:max-content;margin:0 auto;line-height:0}
+  canvas#cv{display:block;max-width:none;background:#0000}
+  canvas#ov{position:absolute;inset:0;cursor:crosshair;touch-action:none}
+  .status{color:var(--muted);font-size:13px;margin:12px 2px 0}
+  .note{color:var(--muted);font-size:13px;margin-top:26px;border-top:1px solid var(--line);padding-top:14px}
+  kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:0 5px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>照片馬賽克工具</h1>
+  <p class="sub">框選要遮住的臉或物品，直接下載處理後的照片。所有運算都在你的瀏覽器裡完成，照片不會被上傳。</p>
+</header>
+
+<main>
+  <section class="drop" id="drop">
+    <label class="btn primary" for="file">選擇照片</label>
+    <input id="file" type="file" accept="image/*" hidden>
+    <p class="hint">或把照片拖進這個區域，也可以直接 <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd> 貼上</p>
+  </section>
+
+  <div id="editor" hidden>
+    <div class="toolbar">
+      <div class="group">
+        <span class="lab">形狀</span>
+        <div class="seg">
+          <button class="btn on" id="shape-ellipse" data-shape="ellipse">橢圓</button>
+          <button class="btn" id="shape-rect" data-shape="rect">方形</button>
+        </div>
+      </div>
+      <div class="group">
+        <span class="lab">效果</span>
+        <select id="effect">
+          <option value="mosaic">馬賽克</option>
+          <option value="blur">模糊</option>
+          <option value="solid">純色遮蔽</option>
+        </select>
+      </div>
+      <div class="group">
+        <span class="lab">強度</span>
+        <input type="range" id="strength" min="1" max="10" step="1" value="7">
+        <span class="val" id="strengthVal">7</span>
+      </div>
+      <div class="spacer"></div>
+      <div class="group">
+        <button class="btn" id="undo" disabled>復原</button>
+        <button class="btn" id="redo" disabled>重做</button>
+        <button class="btn" id="clear" disabled>全部清除</button>
+      </div>
+      <div class="group">
+        <span class="lab">縮放</span>
+        <button class="btn" id="zoomOut">−</button>
+        <button class="btn" id="zoomFit">符合</button>
+        <button class="btn" id="zoomIn">＋</button>
+      </div>
+      <div class="group">
+        <select id="fmt">
+          <option value="image/jpeg">JPEG</option>
+          <option value="image/png">PNG</option>
+        </select>
+        <button class="btn primary" id="save">下載</button>
+      </div>
+    </div>
+
+    <div class="stage" id="stage">
+      <div class="wrap" id="wrap">
+        <canvas id="cv"></canvas>
+        <canvas id="ov"></canvas>
+      </div>
+    </div>
+    <p class="status" id="status"></p>
+  </div>
+
+  <p class="note">
+    在照片上按住並拖曳即可框出一個遮蔽區域，可以重複框選多處。「效果」與「強度」是整張照片共用的，隨時調整都會即時套用到所有已框選的區域。
+    <kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>Z</kbd> 復原。輸出的檔案不含原始 EXIF（拍攝時間、GPS 位置等資訊會一併移除）。
+  </p>
+</main>
+
+<script>
+(() => {
+  'use strict';
+  const $ = s => document.querySelector(s);
+  const cv = $('#cv'), ctx = cv.getContext('2d');
+  const ov = $('#ov'), octx = ov.getContext('2d');
+
+  let bitmap = null, baseName = 'image';
+  let regions = [], redoStack = [];
+  let shape = 'ellipse', zoom = 1, drag = null;
+
+  const supportsFilter = (() => {
+    const c = document.createElement('canvas').getContext('2d');
+    c.filter = 'blur(2px)';
+    return c.filter === 'blur(2px)';
+  })();
+
+  /* ---------- 載入 ---------- */
+
+  async function loadFile(file){
+    if(!file || !file.type.startsWith('image/')){ alert('請選擇圖片檔。'); return; }
+    baseName = (file.name || 'image').replace(/\.[^.]+$/, '') || 'image';
+    let bmp;
+    try{
+      bmp = await createImageBitmap(file, { imageOrientation:'from-image' });
+    }catch(e){
+      try{ bmp = await createImageBitmap(file); }
+      catch(e2){ alert('無法讀取這張圖片。'); return; }
+    }
+    bitmap = bmp;
+    cv.width = bmp.width; cv.height = bmp.height;
+    regions = []; redoStack = [];
+    $('#editor').hidden = false;
+    $('#drop').classList.add('compact');
+    fitZoom();
+    render();
+  }
+
+  $('#file').addEventListener('change', e => { if(e.target.files[0]) loadFile(e.target.files[0]); });
+
+  const drop = $('#drop');
+  ['dragenter','dragover'].forEach(t => drop.addEventListener(t, e => {
+    e.preventDefault(); drop.classList.add('over');
+  }));
+  ['dragleave','drop'].forEach(t => drop.addEventListener(t, e => {
+    e.preventDefault(); drop.classList.remove('over');
+  }));
+  drop.addEventListener('drop', e => { if(e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]); });
+  window.addEventListener('paste', e => {
+    const item = [...(e.clipboardData?.items || [])].find(i => i.type.startsWith('image/'));
+    if(item) loadFile(item.getAsFile());
+  });
+
+  /* ---------- 縮放 ---------- */
+
+  function fitZoom(){
+    const avail = $('#stage').clientWidth - 24;
+    setZoom(Math.min(1, avail / bitmap.width));
+  }
+  function setZoom(z){
+    zoom = Math.max(0.05, Math.min(4, z));
+    const w = Math.round(bitmap.width * zoom), h = Math.round(bitmap.height * zoom);
+    cv.style.width = w + 'px'; cv.style.height = h + 'px';
+    ov.width = w; ov.height = h;
+    ov.style.width = w + 'px'; ov.style.height = h + 'px';
+    drawOverlay();
+    updateStatus();
+  }
+  $('#zoomIn').onclick  = () => setZoom(zoom * 1.25);
+  $('#zoomOut').onclick = () => setZoom(zoom / 1.25);
+  $('#zoomFit').onclick = () => fitZoom();
+  window.addEventListener('resize', () => { if(bitmap && zoom <= 1) fitZoom(); });
+
+  /* ---------- 框選 ---------- */
+
+  function toImg(e){
+    const r = cv.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) / r.width  * bitmap.width,
+      y: (e.clientY - r.top)  / r.height * bitmap.height
+    };
+  }
+
+  ov.addEventListener('pointerdown', e => {
+    if(!bitmap || e.button !== 0) return;
+    const p = toImg(e);
+    drag = { x0:p.x, y0:p.y, x1:p.x, y1:p.y };
+    ov.setPointerCapture(e.pointerId);
+  });
+  ov.addEventListener('pointermove', e => {
+    if(!drag) return;
+    const p = toImg(e);
+    drag.x1 = p.x; drag.y1 = p.y;
+    drawOverlay();
+  });
+  ov.addEventListener('pointerup', () => {
+    if(!drag) return;
+    const box = normalize(drag);
+    drag = null; drawOverlay();
+    if(box.w < 6 || box.h < 6) return;
+    regions.push({ shape, ...box });
+    redoStack = [];
+    render();
+  });
+  ov.addEventListener('pointercancel', () => { drag = null; drawOverlay(); });
+
+  function normalize(d){
+    const x = Math.min(d.x0, d.x1), y = Math.min(d.y0, d.y1);
+    const w = Math.abs(d.x1 - d.x0), h = Math.abs(d.y1 - d.y0);
+    const cx = Math.max(0, Math.round(x)), cy = Math.max(0, Math.round(y));
+    return {
+      x: cx, y: cy,
+      w: Math.min(Math.round(w), bitmap.width - cx),
+      h: Math.min(Math.round(h), bitmap.height - cy)
+    };
+  }
+
+  function drawOverlay(){
+    octx.clearRect(0, 0, ov.width, ov.height);
+    if(!drag) return;
+    const b = normalize(drag), s = zoom;
+    octx.lineWidth = 1.5;
+    octx.setLineDash([5, 4]);
+    octx.strokeStyle = 'rgba(255,255,255,.95)';
+    octx.beginPath();
+    if(shape === 'ellipse') octx.ellipse((b.x+b.w/2)*s, (b.y+b.h/2)*s, b.w/2*s, b.h/2*s, 0, 0, Math.PI*2);
+    else octx.rect(b.x*s, b.y*s, b.w*s, b.h*s);
+    octx.stroke();
+    octx.strokeStyle = 'rgba(0,0,0,.75)';
+    octx.lineDashOffset = 4.5;
+    octx.stroke();
+    octx.setLineDash([]);
+    octx.lineDashOffset = 0;
+  }
+
+  /* ---------- 套用效果 ---------- */
+
+  function blockCount(strength){
+    return Math.max(3, Math.round(26 - 2.2 * strength)); // 強度越大 → 格數越少 → 越粗
+  }
+
+  function applyRegion(r, effect, strength){
+    const { x, y, w, h } = r;
+    if(w < 2 || h < 2) return;
+
+    const tmp = document.createElement('canvas');
+    tmp.width = w; tmp.height = h;
+    const t = tmp.getContext('2d');
+
+    if(effect === 'solid'){
+      t.fillStyle = '#111';
+      t.fillRect(0, 0, w, h);
+
+    }else if(effect === 'blur' && supportsFilter){
+      const radius = Math.max(2, Math.min(w, h) / blockCount(strength) * 1.4);
+      const pad = Math.ceil(radius * 2);
+      const sx = Math.max(0, x - pad), sy = Math.max(0, y - pad);
+      const sw = Math.min(cv.width  - sx, w + pad * 2);
+      const sh = Math.min(cv.height - sy, h + pad * 2);
+      t.filter = `blur(${radius}px)`;
+      t.drawImage(cv, sx, sy, sw, sh, sx - x, sy - y, sw, sh);
+      t.filter = 'none';
+
+    }else{
+      const blocks = blockCount(strength);
+      const sw = Math.max(1, Math.round(w / Math.max(1, Math.min(w, h) / blocks)));
+      const sh = Math.max(1, Math.round(h / Math.max(1, Math.min(w, h) / blocks)));
+      const small = document.createElement('canvas');
+      small.width = sw; small.height = sh;
+      const sc = small.getContext('2d');
+      sc.drawImage(cv, x, y, w, h, 0, 0, sw, sh);
+      t.imageSmoothingEnabled = false;
+      t.drawImage(small, 0, 0, sw, sh, 0, 0, w, h);
+      t.imageSmoothingEnabled = true;
+    }
+
+    if(r.shape === 'ellipse'){
+      const feather = Math.max(1, Math.min(w, h) * 0.04);
+      t.globalCompositeOperation = 'destination-in';
+      if(supportsFilter) t.filter = `blur(${feather}px)`;
+      t.beginPath();
+      t.ellipse(w/2, h/2, Math.max(1, w/2 - feather*0.6), Math.max(1, h/2 - feather*0.6), 0, 0, Math.PI*2);
+      t.fill();
+      t.filter = 'none';
+      t.globalCompositeOperation = 'source-over';
+    }
+
+    ctx.drawImage(tmp, x, y);
+  }
+
+  function render(){
+    if(!bitmap) return;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(bitmap, 0, 0);
+    const effect = $('#effect').value, strength = +$('#strength').value;
+    for(const r of regions) applyRegion(r, effect, strength);
+    updateStatus();
+  }
+
+  function updateStatus(){
+    $('#undo').disabled  = regions.length === 0;
+    $('#redo').disabled  = redoStack.length === 0;
+    $('#clear').disabled = regions.length === 0;
+    if(!bitmap) return;
+    $('#status').textContent =
+      `${bitmap.width} × ${bitmap.height} px　·　已遮蔽 ${regions.length} 處　·　顯示比例 ${Math.round(zoom*100)}%`;
+  }
+
+  /* ---------- 控制項 ---------- */
+
+  document.querySelectorAll('[data-shape]').forEach(b => b.onclick = () => {
+    shape = b.dataset.shape;
+    document.querySelectorAll('[data-shape]').forEach(x => x.classList.toggle('on', x === b));
+  });
+  $('#effect').onchange = render;
+  $('#strength').oninput = e => { $('#strengthVal').textContent = e.target.value; render(); };
+  $('#undo').onclick  = () => { if(regions.length){ redoStack.push(regions.pop()); render(); } };
+  $('#redo').onclick  = () => { if(redoStack.length){ regions.push(redoStack.pop()); render(); } };
+  $('#clear').onclick = () => { if(regions.length){ redoStack = regions.slice().reverse(); regions = []; render(); } };
+
+  window.addEventListener('keydown', e => {
+    if(!bitmap) return;
+    if((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z'){
+      e.preventDefault();
+      e.shiftKey ? $('#redo').click() : $('#undo').click();
+    }
+  });
+
+  $('#save').onclick = () => {
+    if(!bitmap) return;
+    const type = $('#fmt').value;
+    cv.toBlob(blob => {
+      if(!blob){ alert('輸出失敗，請改用 PNG 再試一次。'); return; }
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${baseName}_mosaic.${type === 'image/png' ? 'png' : 'jpg'}`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }, type, 0.95);
+  };
+})();
+</script>
+</body>
+</html>
